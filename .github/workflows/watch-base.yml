@@ -1,0 +1,31 @@
+name: watch-base
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: watch-base
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python watch/verify.py
+      - run: python watch/base.py
+      - run: python watch/verify.py
+      - name: commit new events
+        run: |
+          git config user.name "coeternal-ledger[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add events.jsonl state/
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          block=$(python -c "import json;print(json.load(open('state/base.json'))['last_block'])")
+          git commit -q -m "base: observed through block $block"
+          git push

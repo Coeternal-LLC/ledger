@@ -1,0 +1,14 @@
+{
+  "chain": "base",
+  "rpcs": ["https://base-rpc.publicnode.com", "https://mainnet.base.org"],
+  "confirmations": 10,
+  "chunk_blocks": 2000,
+  "start_block": 65251900,
+  "usdc": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  "accounts": {
+    "0x3c001df9765d2b8e7a99053d11141b4207101c32": "owner wallet"
+  },
+  "contracts": {
+    "0x3e3b98d2063fe0568e0ad99763e49527023dac72": "DstackApp (Director app identity)"
+  }
+}
