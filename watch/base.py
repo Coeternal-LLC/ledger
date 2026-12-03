@@ -170,13 +170,23 @@ def last_event():
 
 
 def main():
+    """Catch up to the chain head in passes of 20000 blocks, saving after each pass, within a time budget.
+    Scheduled runs can be hours apart, so one run has to be able to cover a long gap."""
+    deadline = time.monotonic() + CFG.get("run_budget_s", 480)
+    while time.monotonic() < deadline:
+        if not run_pass():
+            return
+
+
+def run_pass() -> bool:
+    """Observe the next stretch of blocks; False when caught up."""
     state = json.loads(STATE.read_text()) if STATE.exists() else {"last_block": CFG["start_block"], "accounts": {}}
     head = int(rpc("eth_blockNumber", []), 16) - CFG["confirmations"]
     lo = state["last_block"]
     if head <= lo:
-        print("nothing new")
-        return
-    hi = min(head, lo + 20000)  # bound one run
+        print("caught up")
+        return False
+    hi = min(head, lo + 20000)
     events = observe_range(lo, hi, state)
     prev = last_event()
     seq = prev["seq"] + 1 if prev else 0
@@ -193,6 +203,7 @@ def main():
     state["last_block"] = hi
     STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
     print(f"scanned {lo + 1}..{hi}, {len(events)} events")
+    return hi < head
 
 
 if __name__ == "__main__":
