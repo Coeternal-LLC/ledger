@@ -12,6 +12,7 @@ with prev_event_sha256 linking to the previous event. Stdlib only.
 import datetime
 import hashlib
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -162,6 +163,23 @@ def observe_range(lo: int, hi: int, state: dict) -> list[dict]:
     return out
 
 
+# Events that change who or what can run as the company: each opens a GitHub issue (see the
+# workflow), so a change nobody expected is noticed within minutes instead of found in an audit.
+ALERT_KINDS = {"ComposeHashAdded", "ComposeHashRemoved", "DeviceAdded", "DeviceRemoved", "OwnershipTransferred",
+               "Upgraded", "AllowAnyDeviceSet", "UpgradesDisabled", "balance_change_unexplained"}
+
+
+def alertable(ev: dict) -> bool:
+    return ev["kind"] in ALERT_KINDS or ev["kind"].startswith("log:")
+
+
+def write_alert(rec: dict) -> None:
+    path = os.environ.get("LEDGER_ALERTS")
+    if path:
+        with open(path, "a") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
 def last_event():
     if not EVENTS.exists():
         return None
@@ -199,6 +217,8 @@ def run_pass() -> bool:
             rec["event_sha256"] = sha(rec)
             f.write(canonical(rec) + b"\n")
             prev_hash, seq = rec["event_sha256"], seq + 1
+            if alertable(rec):
+                write_alert(rec)
             print(rec["block_time"], rec["kind"], rec["subject"], rec["source_id"])
     state["last_block"] = hi
     STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
