@@ -1,0 +1,26 @@
+name: health
+# Asks each office for /health and keeps a "Down: <office>" issue open while one is down
+# (watch/health.py). Started every 10 minutes by the outside scheduler (coeternal-cron);
+# GitHub's own schedule is a backup.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: health
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python watch/health.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
