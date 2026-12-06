@@ -1,4 +1,7 @@
-# Ledger
+# Ledger (moved)
+
+This repo is retired. The Base chain watcher, its event history and the health check now live in [Coeternal-LLC/company-log](https://github.com/Coeternal-LLC/company-log) under `chain/`, and alerts open as issues there. Its scheduled runs are switched off here; what remains is the history up to the move.
+
 
 Append-only record of company events, each observed from the system where it happened.
 

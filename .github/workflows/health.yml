@@ -3,8 +3,6 @@ name: health
 # (watch/health.py). Started every 10 minutes by the outside scheduler (coeternal-cron);
 # GitHub's own schedule is a backup.
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
