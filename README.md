@@ -15,3 +15,10 @@ Append-only record of company events, each observed from the system where it hap
   - every log of watched contracts
   - watched addresses are in `watch/config.json`; scan position in `state/base.json`
   - waits 10 blocks before recording
+
+## Health and status
+- `watch/health.py`, every 10 minutes via `.github/workflows/health.yml`, asks each office in `watch/health.json` for `/health`
+  - down only after three failed attempts 20 s apart
+  - while an office is down, one issue stays open: label `down`, title `Down: <office>`; it closes itself, with the outage length, when the office answers again
+  - watch this repo (issues) to be notified
+- the status page, `docs/index.html` on GitHub Pages, reads those issues and the last check's time; it says so when the check itself looks stale

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coeternal Status</title>
+<meta name="description" content="Whether Coeternal's offices are answering, from an outside health check every 10 minutes.">
+<style>
+  :root { --bg: #fbfaf7; --fg: #1d1c1a; --muted: #6b6760; --line: #e4e0d8; --up: #2f7d4f; --down: #b3261e; --warn: #9a6400; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141413; --fg: #ecebe6; --muted: #9c988f; --line: #2c2b28; --up: #6fcf97; --down: #ff8a80; --warn: #f2c26b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 48px 16px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 32px; }
+  .office { border-top: 1px solid var(--line); padding: 18px 0; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; }
+  .office:last-of-type { border-bottom: 1px solid var(--line); }
+  .name { font-weight: 600; }
+  .about { color: var(--muted); font-size: 0.92rem; grid-column: 1; }
+  .state { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-weight: 600; white-space: nowrap; }
+  .state::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; background: currentColor; vertical-align: 1px; }
+  .up { color: var(--up); } .down { color: var(--down); } .unknown { color: var(--muted); }
+  .since { color: var(--down); font-size: 0.92rem; grid-column: 1; }
+  .note { margin-top: 24px; color: var(--muted); font-size: 0.92rem; }
+  .stale { color: var(--warn); }
+  h2 { font-size: 1rem; margin: 40px 0 8px; }
+  ul { padding-left: 18px; margin: 0; color: var(--muted); font-size: 0.92rem; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Coeternal status</h1>
+  <p class="sub">Whether the company's offices are answering, from an outside check every 10 minutes.</p>
+  <section id="offices"><p class="unknown">Checking…</p></section>
+  <p class="note" id="checked"></p>
+  <h2>Recent outages</h2>
+  <ul id="history"><li>Loading…</li></ul>
+  <p class="note">The check runs in GitHub Actions (<a href="https://github.com/Coeternal-LLC/ledger/actions/workflows/health.yml">history</a>) and keeps a
+    <a href="https://github.com/Coeternal-LLC/ledger/issues?q=label%3Adown">“down” issue</a> open while an office is not answering.
+    This page reads those issues. The shop is testnet only: nothing sold here has monetary value.</p>
+</main>
+<script>
+const REPO = "Coeternal-LLC/ledger";
+const api = (p) => fetch("https://api.github.com/repos/" + REPO + p, { headers: { Accept: "application/vnd.github+json" } })
+  .then((r) => { if (!r.ok) throw new Error("GitHub answered " + r.status); return r.json(); });
+const ago = (iso) => {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (m < 60) return m + " min ago";
+  const h = Math.floor(m / 60);
+  return h < 48 ? h + " h " + (m % 60) + " min ago" : Math.floor(h / 24) + " days ago";
+};
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+
+async function load() {
+  const offices = document.getElementById("offices");
+  try {
+    const [cfg, open, runs, closed] = await Promise.all([
+      fetch("https://raw.githubusercontent.com/" + REPO + "/main/watch/health.json").then((r) => r.json()),
+      api("/issues?state=open&labels=down&per_page=100"),
+      api("/actions/workflows/health.yml/runs?per_page=1&status=completed"),
+      api("/issues?state=closed&labels=down&per_page=5"),
+    ]);
+    offices.replaceChildren();
+    for (const t of cfg.targets) {
+      const issue = open.find((i) => i.title === "Down: " + t.name);
+      const row = el("div", "office");
+      row.append(el("div", "name", t.name.charAt(0).toUpperCase() + t.name.slice(1)));
+      row.append(el("div", "state " + (issue ? "down" : "up"), issue ? "Down" : "Up"));
+      row.append(el("div", "about", t.about));
+      if (issue) {
+        const s = el("div", "since");
+        s.append("Not answering since " + ago(issue.created_at) + " · ");
+        const a = el("a", "", "details"); a.href = issue.html_url; s.append(a);
+        row.append(s);
+      }
+      offices.append(row);
+    }
+    const checked = document.getElementById("checked");
+    const last = runs.workflow_runs && runs.workflow_runs[0];
+    if (!last) {
+      checked.textContent = "No completed check yet.";
+    } else {
+      const mins = (Date.now() - new Date(last.updated_at)) / 60000;
+      checked.textContent = "Last checked " + ago(last.updated_at) + ".";
+      if (mins > 30) {
+        checked.className = "note stale";
+        checked.textContent += " That is longer than usual: the check itself may not be running, so this page may be out of date.";
+      }
+    }
+    const hist = document.getElementById("history");
+    hist.replaceChildren();
+    if (!closed.length) hist.append(el("li", "", "None recorded."));
+    for (const i of closed) {
+      const li = el("li");
+      const a = el("a", "", i.title.replace(/^Down: /, ""));
+      a.href = i.html_url;
+      li.append(a, " · from " + new Date(i.created_at).toLocaleString() + " to " + new Date(i.closed_at).toLocaleString());
+      hist.append(li);
+    }
+  } catch (e) {
+    offices.replaceChildren(el("p", "unknown", "Could not load the status (" + e.message + "). The check's history is on GitHub."));
+  }
+}
+load();
+setInterval(load, 120000);
+</script>
+</body>
+</html>
