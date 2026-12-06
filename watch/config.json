@@ -14,7 +14,10 @@
     "0x72e5172b1715af8c4760606428d68052a37f5cb6": "anchor account (derived in the TEE; posts log-head anchors)"
   },
   "contracts": {
-    "0x3e3b98d2063fe0568e0ad99763e49527023dac72": "DstackApp (Director app identity)"
+    "0x3e3b98d2063fe0568e0ad99763e49527023dac72": "DstackApp (Director app identity)",
+    "0x2f83172a49584c017f2b256f0fb2dca14126ba9c": "DstackKms (Phala's key service on Base; releases the office's keys)"
   },
-  "run_budget_s": 480
+  "run_budget_s": 480,
+  "anchor_alert_hours": 13,
+  "backfill_chunk_blocks": 50000
 }

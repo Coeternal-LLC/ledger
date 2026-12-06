@@ -4,7 +4,10 @@ Watches
 - native ETH movements and outgoing transactions of each account (found by bisecting
   balance and nonce changes, then reading the matching block)
 - USDC transfers to or from each account
-- every log emitted by each contract
+- every log emitted by each contract, including Phala's KMS; a contract added later gets its
+  earlier logs once, without alerts
+- whether the office's anchors keep coming: an `anchors_stopped` event (and an issue) when the
+  anchor account has sent nothing for anchor_alert_hours, after its first anchor
 
 Every event is hash chained like the Director's records: sha256 over canonical JSON,
 with prev_event_sha256 linking to the previous event. Stdlib only.
@@ -36,6 +39,12 @@ TOPICS = {
     "0xc7f505b2f371ae2175ee4913f4499e1f2633a7b5936321eed1cdaeb6115181d2": "Initialized",
     "0xbb2cdb6c7b362202d40373f87bc4788301cca658f91711ac1662e1ad2cba4a20": "AllowAnyDeviceSet",
     "0x0e5daa943fcd7e7182d0e893d180695c2ea9f6f1b4a1c5432faf14cf17b774e8": "UpgradesDisabled",
+    # DstackKms (names checked by keccak of the event signature)
+    "0x0d540ad8f39e07d19909687352b9fa017405d93c91a6760981fbae9cf28bfef7": "AppRegistered",
+    "0xfd86d7f6962eba3b7a3bf9129c06c0b2f885e1c61ef2c9f0dbb856be0deefdee": "AppDeployedViaFactory",
+    "0x68615a0b92795750b3d180ff73429e1291d225e449eee954a567b91104fd9837": "KmsAggregatedMrAdded",
+    "0x4911843506849c85a5ca6e6e2c01eed2d3ab86baba619517a2aad9d5ab2aeff2": "OsImageHashAdded",
+    "0x08bb433f12b5fd81d2d5e0deeb3b4d28371781ddbd80e9d053e7468d2b1aa82d": "AppImplementationSet",
 }
 
 
@@ -166,11 +175,28 @@ def observe_range(lo: int, hi: int, state: dict) -> list[dict]:
 # Events that change who or what can run as the company: each opens a GitHub issue (see the
 # workflow), so a change nobody expected is noticed within minutes instead of found in an audit.
 ALERT_KINDS = {"ComposeHashAdded", "ComposeHashRemoved", "DeviceAdded", "DeviceRemoved", "OwnershipTransferred",
-               "Upgraded", "AllowAnyDeviceSet", "UpgradesDisabled", "balance_change_unexplained"}
+               "Upgraded", "AllowAnyDeviceSet", "UpgradesDisabled", "balance_change_unexplained",
+               # the KMS deciding which OS images and KMS builds it trusts, or changing its own code
+               "KmsAggregatedMrAdded", "OsImageHashAdded", "AppImplementationSet", "anchors_stopped"}
+# Other apps registering with Phala's KMS are recorded but are no news about the company.
+QUIET_KINDS = {"AppRegistered", "AppDeployedViaFactory"}
+# Unidentified KMS event emitted alongside every KMS change; the named event beside it alerts.
+QUIET_TOPICS = {"log:0x341d3bc64e32172fc5bcf27b0f7f69dc5adc19af64b7aa1dee361e5883c32375"}
 
 
 def alertable(ev: dict) -> bool:
+    if ev["kind"] in QUIET_TOPICS:
+        return False
+    if ev["kind"] in QUIET_KINDS:
+        return CFG["contracts"].get(ev.get("data", {}).get("contract", "")) is not None and ours(ev)
     return ev["kind"] in ALERT_KINDS or ev["kind"].startswith("log:")
+
+
+def ours(ev: dict) -> bool:
+    """Whether a KMS registration event names one of the company's contracts or accounts."""
+    d = ev.get("data", {})
+    blob = (" ".join(d.get("topics", [])) + " " + d.get("data", "")).lower()
+    return any(a[2:] in blob for a in list(CFG["accounts"]) + list(CFG["contracts"]) if a != d.get("contract"))
 
 
 def write_alert(rec: dict) -> None:
@@ -191,9 +217,93 @@ def main():
     """Catch up to the chain head in passes of 20000 blocks, saving after each pass, within a time budget.
     Scheduled runs can be hours apart, so one run has to be able to cover a long gap."""
     deadline = time.monotonic() + CFG.get("run_budget_s", 480)
+    backfill_new_contracts(deadline)
     while time.monotonic() < deadline:
         if not run_pass():
-            return
+            break
+    check_anchors()
+
+
+def append_events(events: list[dict], alerts: bool = True) -> None:
+    prev = last_event()
+    seq = prev["seq"] + 1 if prev else 0
+    prev_hash = prev["event_sha256"] if prev else None
+    observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with EVENTS.open("ab") as f:
+        for ev in events:
+            rec = {"schema": SCHEMA, "seq": seq, "prev_event_sha256": prev_hash, "observed_at": observed_at,
+                   "source": CFG["chain"], "block_time": block_time(ev["block"]), **ev}
+            rec["event_sha256"] = sha(rec)
+            f.write(canonical(rec) + b"\n")
+            prev_hash, seq = rec["event_sha256"], seq + 1
+            if alerts and alertable(rec):
+                write_alert(rec)
+            print(rec["block_time"], rec["kind"], rec["subject"], rec["source_id"])
+
+
+def contract_logs(addr: str, lo: int, hi: int) -> list[dict]:
+    found = []
+    step = CFG.get("backfill_chunk_blocks", CFG["chunk_blocks"])
+    for s in range(lo + 1, hi + 1, step):
+        e = min(s + step - 1, hi)
+        for lg in rpc("eth_getLogs", [{"address": addr, "fromBlock": hex(s), "toBlock": hex(e)}]):
+            b = int(lg["blockNumber"], 16)
+            found.append({"block": b, "tx": lg["transactionHash"], "source_id": f"{lg['transactionHash']}:{int(lg['logIndex'], 16)}",
+                          "kind": TOPICS.get(lg["topics"][0], "log:" + lg["topics"][0]),
+                          "subject": CFG["contracts"][addr],
+                          "data": {"contract": addr, "topics": lg["topics"][1:], "data": lg["data"]}})
+    return sorted(found, key=lambda x: (x["block"], x["source_id"]))
+
+
+def backfill_new_contracts(deadline: float) -> None:
+    """A contract added to the config after the watcher passed its start block gets its earlier logs
+    once, up to where the watcher had got; from then on run_pass covers it like the others."""
+    if not STATE.exists():
+        return
+    state = json.loads(STATE.read_text())
+    if "contracts" in state:
+        done = set(state["contracts"])
+    else:  # before this was tracked: the contracts already watched are those with events
+        done = set()
+        if EVENTS.exists():
+            for line in EVENTS.read_text().splitlines():
+                c = json.loads(line).get("data", {}).get("contract")
+                if c:
+                    done.add(c)
+    for addr in CFG["contracts"]:
+        if addr in done or time.monotonic() > deadline:
+            continue
+        print(f"backfilling {addr} from block {CFG['start_block']} to {state['last_block']}")
+        append_events(contract_logs(addr, CFG["start_block"], state["last_block"]), alerts=False)  # history, not news
+        done.add(addr)
+    state["contracts"] = sorted(done)
+    STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def check_anchors() -> None:
+    """Alert, once, when the office's anchors stop: no transaction from the anchor account for longer
+    than anchor_alert_hours, after at least one was seen. Anchors come at most every 6 hours."""
+    limit = CFG.get("anchor_alert_hours")
+    acct = next((a for a, label in CFG["accounts"].items() if label.startswith("anchor account")), None)
+    if not limit or not acct or not EVENTS.exists():
+        return
+    last = None
+    for line in EVENTS.read_text().splitlines():
+        ev = json.loads(line)
+        if ev.get("kind") == "tx_out" and ev.get("subject", "").startswith("anchor account"):
+            last = ev
+        if ev.get("kind") == "anchors_stopped":
+            last = last if last and last["seq"] > ev["seq"] else None  # already alerted for this gap
+    if last is None:
+        return
+    t = datetime.datetime.fromisoformat(last["block_time"].replace("Z", "+00:00"))
+    gap = datetime.datetime.now(datetime.timezone.utc) - t
+    if gap.total_seconds() > limit * 3600:
+        hours = int(gap.total_seconds() // 3600)
+        head = int(rpc("eth_blockNumber", []), 16) - CFG["confirmations"]
+        append_events([{"block": head, "tx": None, "source_id": f"anchors_stopped@{last['source_id']}",
+                        "kind": "anchors_stopped", "subject": CFG["accounts"][acct],
+                        "data": {"note": f"no anchor for {hours} h; the last was {last['tx']} at {last['block_time']}"}}])
 
 
 def run_pass() -> bool:
@@ -206,20 +316,7 @@ def run_pass() -> bool:
         return False
     hi = min(head, lo + 20000)
     events = observe_range(lo, hi, state)
-    prev = last_event()
-    seq = prev["seq"] + 1 if prev else 0
-    prev_hash = prev["event_sha256"] if prev else None
-    observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with EVENTS.open("ab") as f:
-        for ev in events:
-            rec = {"schema": SCHEMA, "seq": seq, "prev_event_sha256": prev_hash, "observed_at": observed_at,
-                   "source": CFG["chain"], "block_time": block_time(ev["block"]), **ev}
-            rec["event_sha256"] = sha(rec)
-            f.write(canonical(rec) + b"\n")
-            prev_hash, seq = rec["event_sha256"], seq + 1
-            if alertable(rec):
-                write_alert(rec)
-            print(rec["block_time"], rec["kind"], rec["subject"], rec["source_id"])
+    append_events(events)
     state["last_block"] = hi
     STATE.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
     print(f"scanned {lo + 1}..{hi}, {len(events)} events")
